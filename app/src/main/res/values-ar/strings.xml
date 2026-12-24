@@ -1,0 +1,119 @@
+<resources>
+    <string name="app_name">نبض شير</string>
+    <string name="app_tagline">فائق السرعة • بدون إنترنت • مشفّر • بلا إعلانات</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_webshare">مشاركة الويب</string>
+    <string name="nav_history">السجل</string>
+    <string name="nav_settings">الإعدادات</string>
+
+    <!-- Home -->
+    <string name="send_title">إرسال</string>
+    <string name="send_subtitle">صور، فيديو، تطبيقات وأي ملف</string>
+    <string name="receive_title">استلام</string>
+    <string name="receive_subtitle">Wi-Fi Direct، الشبكة المحلية و QR</string>
+    <string name="webshare_card_title">مشاركة عبر المتصفح (PC &amp; iOS)</string>
+    <string name="webshare_card_subtitle">انقل الملفات عبر المتصفح برمز PIN دون تثبيت تطبيق</string>
+    <string name="quick_stats">ملخص النقل</string>
+    <string name="total_sent">المرسلة</string>
+    <string name="total_received">المستلمة</string>
+    <string name="security_badge">تشفير AES-256-GCM + تحقق SHA-256</string>
+    <string name="no_ads_badge">بدون إعلانات 100%</string>
+
+    <!-- File Picker -->
+    <string name="picker_title">اختر الملفات</string>
+    <string name="tab_photos">الصور</string>
+    <string name="tab_videos">الفيديو</string>
+    <string name="tab_audio">الصوت</string>
+    <string name="tab_apps">التطبيقات</string>
+    <string name="tab_files">الملفات</string>
+    <string name="pick_system_files">تصفح ملفات النظام</string>
+    <string name="selected_count">تم اختيار %1$d • %2$s</string>
+    <string name="continue_to_send">متابعة</string>
+    <string name="empty_category">لا توجد ملفات في هذا التصنيف</string>
+
+    <!-- Connect & Radar -->
+    <string name="connect_title">البحث عن جهاز قريب</string>
+    <string name="radar_scanning">جارٍ البحث عبر Wi-Fi Direct والشبكة المحلية…</string>
+    <string name="nearby_devices">الأجهزة القريبة</string>
+    <string name="no_peers_yet">افتح «نبض شير ← استلام» في الجهاز الآخر، أو اتصل يدوياً عبر عنوان IP.</string>
+    <string name="manual_ip_title">الاتصال اليدوي عبر IP</string>
+    <string name="manual_ip_hint">مثال: 192.168.49.1</string>
+    <string name="pin_hint">رمز PIN من 6 أرقام</string>
+    <string name="connect_btn">اتصال وإرسال</string>
+    <string name="rescan_btn">إعادة البحث</string>
+    <string name="peer_wifi_direct">Wi-Fi Direct</string>
+    <string name="peer_lan">الشبكة المحلية</string>
+
+    <!-- Receive -->
+    <string name="receive_screen_title">جاهز للاستلام</string>
+    <string name="receive_waiting">بانتظار الملفات الواردة…</string>
+    <string name="pairing_pin">رمز الاقتران PIN</string>
+    <string name="device_ip">العنوان</string>
+    <string name="start_hotspot">تشغيل نقطة اتصال محلية</string>
+    <string name="stop_hotspot">إيقاف نقطة الاتصال</string>
+    <string name="hotspot_active">نقطة الاتصال نشطة</string>
+    <string name="saved_to">يُحفظ بأمان داخل Download/PulseShare</string>
+    <string name="active_transfers">عمليات النقل الجارية</string>
+
+    <!-- WebShare -->
+    <string name="webshare_title">خادم مشاركة الويب</string>
+    <string name="webshare_desc">شغّل خادماً محلياً محمياً برمز PIN لإرسال واستلام الملفات عبر المتصفح من أي كمبيوتر أو آيفون أو هاتف آخر.</string>
+    <string name="start_server">تشغيل الخادم</string>
+    <string name="stop_server">إيقاف الخادم</string>
+    <string name="server_running">الخادم يعمل</string>
+    <string name="server_stopped">الخادم متوقف</string>
+    <string name="open_url_hint">افتح هذا الرابط من الجهاز الآخر المتصل بنفس الشبكة أو نقطة الاتصال:</string>
+    <string name="add_files_to_share">إضافة ملفات للمشاركة</string>
+    <string name="shared_files_count">%1$d ملف جاهز للتنزيل</string>
+
+    <!-- History -->
+    <string name="history_title">سجل النقل</string>
+    <string name="filter_all">الكل</string>
+    <string name="filter_sent">المرسلة</string>
+    <string name="filter_received">المستلمة</string>
+    <string name="clear_history">مسح السجل</string>
+    <string name="empty_history">لا توجد عمليات نقل مسجلة بعد</string>
+    <string name="open_file">فتح</string>
+    <string name="verified_sha">SHA-256 ✓</string>
+
+    <!-- Settings -->
+    <string name="settings_title">الإعدادات</string>
+    <string name="device_name">اسم الجهاز</string>
+    <string name="encrypt_transfers">تشفير كامل للنقل (AES-256-GCM)</string>
+    <string name="encrypt_transfers_desc">يشفّر جميع أجزاء الملف باستخدام رمز الاقتران PIN</string>
+    <string name="verify_checksum">التحقق من سلامة الملف SHA-256</string>
+    <string name="verify_checksum_desc">يمنع حفظ الملفات التالفة أو المعدّلة</string>
+    <string name="transfer_port">منفذ النقل TCP</string>
+    <string name="webshare_port">منفذ مشاركة الويب HTTP</string>
+    <string name="chunk_size">حجم الحزمة (Chunk Size)</string>
+    <string name="dark_theme">الوضع الداكن</string>
+    <string name="about_title">حول نبض شير</string>
+    <string name="about_desc">تطبيق مفتوح المصدر وخالٍ من الإعلانات لنقل الملفات بسرعة وأمان بين الأجهزة بدون إنترنت باستخدام Kotlin و Jetpack Compose و Wi-Fi Direct و mDNS.</string>
+
+    <!-- Notifications & Actions -->
+    <string name="notif_channel_name">عمليات نقل الملفات</string>
+    <string name="notif_channel_desc">يعرض تقدم عمليات النقل والخادم المحلي في الخلفية</string>
+    <string name="notif_receiving_title">نبض شير جاهز للاستلام</string>
+    <string name="notif_transfer_sending">جارٍ إرسال %1$s</string>
+    <string name="notif_transfer_receiving">جارٍ استلام %1$s</string>
+    <string name="notif_webshare_running">مشاركة الويب تعمل على %1$s</string>
+    <string name="action_cancel">إلغاء</string>
+    <string name="action_stop">إيقاف</string>
+    <string name="action_copy">نسخ</string>
+    <string name="copied">تم النسخ إلى الحافظة</string>
+
+    <!-- Permissions -->
+    <string name="perm_title">الأذونات المطلوبة</string>
+    <string name="perm_desc">يطلب «نبض شير» الحد الأدنى فقط من أذونات الشبكة المحلية والوسائط لاكتشاف الأجهزة ونقل الملفات. لا يوجد تتبع ولا رفع للسحابة.</string>
+    <string name="grant_permissions">منح الأذونات</string>
+    <string name="back">رجوع</string>
+    <string name="search_files">ابحث في الملفات…</string>
+    <string name="select_all">تحديد الكل</string>
+    <string name="scan_to_send">امسح الباركود للإرسال</string>
+    <string name="scan_prompt">وجّه الكاميرا نحو باركود جهاز الاستقبال</string>
+    <string name="qr_invalid">هذا ليس باركود PulseShare صالحاً</string>
+    <string name="qr_wifi_hint">إذا فشل الإرسال اتصل بشبكة %1$s (كلمة المرور: %2$s)</string>
+    <string name="close">إغلاق</string>
+</resources>

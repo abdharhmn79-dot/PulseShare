@@ -1,0 +1,25 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer radar pulse ring -->
+    <path
+        android:pathData="M54,24A30,30 0 1,1 53.99,24"
+        android:strokeWidth="3.5"
+        android:strokeColor="#4400D4FF"
+        android:fillColor="#00000000" />
+    <!-- Middle pulse ring -->
+    <path
+        android:pathData="M54,34A20,20 0 1,1 53.99,34"
+        android:strokeWidth="3.5"
+        android:strokeColor="#887C4DFF"
+        android:fillColor="#00000000" />
+    <!-- Center transfer arrows bolt -->
+    <path
+        android:fillColor="#00D4FF"
+        android:pathData="M54,37L67,50H58V61H50V50H41L54,37Z" />
+    <path
+        android:fillColor="#7C4DFF"
+        android:pathData="M54,71L41,58H50V54H58V58H67L54,71Z" />
+</vector>

@@ -1,0 +1,119 @@
+<resources>
+    <string name="app_name">PulseShare</string>
+    <string name="app_tagline">Ultra-fast • Offline • Encrypted • Zero Ads</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_webshare">WebShare</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Home -->
+    <string name="send_title">Send</string>
+    <string name="send_subtitle">Photos, videos, apps &amp; any file</string>
+    <string name="receive_title">Receive</string>
+    <string name="receive_subtitle">Wi-Fi Direct, LAN &amp; QR pairing</string>
+    <string name="webshare_card_title">WebShare (PC &amp; iOS)</string>
+    <string name="webshare_card_subtitle">Share via browser with PIN protection — no app needed</string>
+    <string name="quick_stats">Transfer Summary</string>
+    <string name="total_sent">Sent</string>
+    <string name="total_received">Received</string>
+    <string name="security_badge">AES-256-GCM + SHA-256 Verified</string>
+    <string name="no_ads_badge">100% Ad-Free</string>
+
+    <!-- File Picker -->
+    <string name="picker_title">Select Files</string>
+    <string name="tab_photos">Photos</string>
+    <string name="tab_videos">Videos</string>
+    <string name="tab_audio">Audio</string>
+    <string name="tab_apps">Apps</string>
+    <string name="tab_files">Files</string>
+    <string name="pick_system_files">Browse System Files</string>
+    <string name="selected_count">%1$d selected • %2$s</string>
+    <string name="continue_to_send">Continue</string>
+    <string name="empty_category">No files found in this category</string>
+
+    <!-- Connect & Radar -->
+    <string name="connect_title">Find Nearby Device</string>
+    <string name="radar_scanning">Scanning Wi-Fi Direct &amp; Local Network…</string>
+    <string name="nearby_devices">Nearby Devices</string>
+    <string name="no_peers_yet">Open PulseShare → Receive on the other device, or connect manually by IP.</string>
+    <string name="manual_ip_title">Manual IP Connection</string>
+    <string name="manual_ip_hint">e.g. 192.168.49.1</string>
+    <string name="pin_hint">6-digit PIN</string>
+    <string name="connect_btn">Connect &amp; Send</string>
+    <string name="rescan_btn">Rescan</string>
+    <string name="peer_wifi_direct">Wi-Fi Direct</string>
+    <string name="peer_lan">Local Wi-Fi</string>
+
+    <!-- Receive -->
+    <string name="receive_screen_title">Ready to Receive</string>
+    <string name="receive_waiting">Waiting for incoming transfers…</string>
+    <string name="pairing_pin">Pairing PIN</string>
+    <string name="device_ip">Address</string>
+    <string name="start_hotspot">Start Local Hotspot</string>
+    <string name="stop_hotspot">Stop Hotspot</string>
+    <string name="hotspot_active">Hotspot Active</string>
+    <string name="saved_to">Saved securely to Download/PulseShare</string>
+    <string name="active_transfers">Active Transfers</string>
+
+    <!-- WebShare -->
+    <string name="webshare_title">WebShare Server</string>
+    <string name="webshare_desc">Start a local encrypted-session HTTP server so any phone, tablet, or computer can send &amp; receive files in a browser.</string>
+    <string name="start_server">Start Server</string>
+    <string name="stop_server">Stop Server</string>
+    <string name="server_running">Server Running</string>
+    <string name="server_stopped">Server Stopped</string>
+    <string name="open_url_hint">Open this URL on the other device connected to the same Wi-Fi or Hotspot:</string>
+    <string name="add_files_to_share">Add Files to Share</string>
+    <string name="shared_files_count">%1$d files ready to download</string>
+
+    <!-- History -->
+    <string name="history_title">Transfer History</string>
+    <string name="filter_all">All</string>
+    <string name="filter_sent">Sent</string>
+    <string name="filter_received">Received</string>
+    <string name="clear_history">Clear History</string>
+    <string name="empty_history">No transfers recorded yet</string>
+    <string name="open_file">Open</string>
+    <string name="verified_sha">SHA-256 ✓</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="device_name">Device Name</string>
+    <string name="encrypt_transfers">End-to-End Encryption (AES-256-GCM)</string>
+    <string name="encrypt_transfers_desc">Encrypts every file chunk using the session pairing PIN</string>
+    <string name="verify_checksum">Verify SHA-256 Checksum</string>
+    <string name="verify_checksum_desc">Prevents corrupted or tampered files before saving</string>
+    <string name="transfer_port">TCP Transfer Port</string>
+    <string name="webshare_port">WebShare HTTP Port</string>
+    <string name="chunk_size">Buffer Chunk Size</string>
+    <string name="dark_theme">Dark Theme</string>
+    <string name="about_title">About PulseShare</string>
+    <string name="about_desc">Open-source, ad-free, privacy-first P2P file transfer app built with Kotlin, Jetpack Compose, Wi-Fi Direct, mDNS, and embedded WebShare.</string>
+
+    <!-- Notifications & Actions -->
+    <string name="notif_channel_name">File Transfers</string>
+    <string name="notif_channel_desc">Shows live progress for active PulseShare transfers and servers</string>
+    <string name="notif_receiving_title">PulseShare Receiver Ready</string>
+    <string name="notif_transfer_sending">Sending %1$s</string>
+    <string name="notif_transfer_receiving">Receiving %1$s</string>
+    <string name="notif_webshare_running">WebShare running at %1$s</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_copy">Copy</string>
+    <string name="copied">Copied to clipboard</string>
+
+    <!-- Permissions -->
+    <string name="perm_title">Permissions Needed</string>
+    <string name="perm_desc">PulseShare only requests the minimal local Wi-Fi and media permissions required to discover nearby devices and transfer files. Zero tracking, zero cloud upload.</string>
+    <string name="grant_permissions">Grant Permissions</string>
+    <string name="back">Back</string>
+    <string name="search_files">Search files…</string>
+    <string name="select_all">Select all</string>
+    <string name="scan_to_send">Scan QR code to send</string>
+    <string name="scan_prompt">Point the camera at the receiver QR code</string>
+    <string name="qr_invalid">Not a valid PulseShare code</string>
+    <string name="qr_wifi_hint">Connect to Wi-Fi %1$s (password: %2$s) if the transfer fails</string>
+    <string name="close">Close</string>
+</resources>
