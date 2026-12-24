@@ -3,6 +3,7 @@ package com.pulseshare.app.core.crypto
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
+import javax.crypto.Mac
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -39,6 +40,13 @@ object TransferCrypto {
         val factory = SecretKeyFactory.getInstance(PBKDF2_ALGORITHM)
         val encoded = factory.generateSecret(spec).encoded
         return SecretKeySpec(encoded, "AES")
+    }
+
+    /** Proves knowledge of the PIN-derived key, binding it to this transfer's metadata. */
+    fun authProof(key: SecretKey, transferId: String, fileName: String, fileSize: Long, encrypted: Boolean): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(key.encoded, "HmacSHA256"))
+        return mac.doFinal("$transferId\n$fileName\n$fileSize\n$encrypted".toByteArray(Charsets.UTF_8))
     }
 
     fun encryptChunk(

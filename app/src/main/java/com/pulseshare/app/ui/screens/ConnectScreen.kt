@@ -28,7 +28,11 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,6 +59,7 @@ import com.pulseshare.app.data.model.ActiveTransfer
 import com.pulseshare.app.data.model.DevicePeer
 import com.pulseshare.app.data.model.PeerTransport
 import com.pulseshare.app.ui.components.ActiveTransferCard
+import com.pulseshare.app.ui.components.TransferSummaryCard
 import com.pulseshare.app.ui.components.RadarPulseView
 import com.pulseshare.app.ui.components.StatusPill
 import com.pulseshare.app.ui.theme.PulseCyan
@@ -65,13 +70,14 @@ import com.pulseshare.app.ui.theme.PulseViolet
 fun ConnectScreen(
     peers: List<DevicePeer>,
     activeTransfers: List<ActiveTransfer>,
-    defaultPin: String,
     wifiDirectStatus: String?,
     onStartDiscovery: () -> Unit,
     onStopDiscovery: () -> Unit,
     onSendToPeer: (DevicePeer, String) -> Unit,
     onSendManual: (host: String, pin: String) -> Unit,
     onQrScanned: (String) -> Unit,
+    onCancelTransfers: () -> Unit,
+    onClearTransfers: () -> Unit,
     onBack: () -> Unit
 ) {
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
@@ -79,11 +85,22 @@ fun ConnectScreen(
     }
     val scanPrompt = stringResource(R.string.scan_prompt)
     var manualIp by remember { mutableStateOf("") }
-    var pinInput by remember { mutableStateOf(defaultPin) }
+    // The action waiting for a PIN; a dialog is shown while it is set.
+    var pinRequest by remember { mutableStateOf<((String) -> Unit)?>(null) }
 
     DisposableEffect(Unit) {
         onStartDiscovery()
         onDispose { onStopDiscovery() }
+    }
+
+    pinRequest?.let { action ->
+        PinDialog(
+            onConfirm = { pin ->
+                pinRequest = null
+                action(pin)
+            },
+            onDismiss = { pinRequest = null }
+        )
     }
 
     Scaffold(
@@ -110,6 +127,19 @@ fun ConnectScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (activeTransfers.isNotEmpty()) {
+                item {
+                    TransferSummaryCard(
+                        transfers = activeTransfers,
+                        onCancel = onCancelTransfers,
+                        onClear = onClearTransfers
+                    )
+                }
+                items(activeTransfers, key = { it.id }) { t ->
+                    ActiveTransferCard(transfer = t)
+                }
+            }
+
             item {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -150,16 +180,6 @@ fun ConnectScreen(
             }
 
             item {
-                OutlinedTextField(
-                    value = pinInput,
-                    onValueChange = { if (it.length <= 6) pinInput = it.filter(Char::isDigit) },
-                    label = { Text(stringResource(R.string.pin_hint)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            item {
                 Text(
                     text = stringResource(R.string.nearby_devices),
                     style = MaterialTheme.typography.titleMedium
@@ -182,7 +202,7 @@ fun ConnectScreen(
                 }
             } else {
                 items(peers, key = { it.id }) { peer ->
-                    PeerCard(peer = peer, onClick = { onSendToPeer(peer, pinInput) })
+                    PeerCard(peer = peer, onClick = { pinRequest = { pin -> onSendToPeer(peer, pin) } })
                 }
             }
 
@@ -207,7 +227,7 @@ fun ConnectScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Button(
-                            onClick = { onSendManual(manualIp, pinInput) },
+                            onClick = { pinRequest = { pin -> onSendManual(manualIp, pin) } },
                             enabled = manualIp.isNotBlank(),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -219,21 +239,36 @@ fun ConnectScreen(
                 }
             }
 
-            if (activeTransfers.isNotEmpty()) {
-                item {
-                    Text(
-                        text = stringResource(R.string.active_transfers),
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                }
-                items(activeTransfers, key = { it.id }) { t ->
-                    ActiveTransferCard(transfer = t)
-                }
-            }
 
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
+}
+
+@Composable
+private fun PinDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+    var pin by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.pin_hint)) },
+        text = {
+            OutlinedTextField(
+                value = pin,
+                onValueChange = { value -> pin = value.filter(Char::isDigit).take(6) },
+                supportingText = { Text(stringResource(R.string.pin_dialog_help)) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                singleLine = true
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(pin) }, enabled = pin.length == 6) {
+                Text(stringResource(R.string.connect_btn))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+        }
+    )
 }
 
 @Composable

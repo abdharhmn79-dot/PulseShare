@@ -12,6 +12,9 @@ import com.pulseshare.app.core.discovery.HotspotInfo
 import com.pulseshare.app.core.discovery.LanDiscoveryManager
 import com.pulseshare.app.core.discovery.LocalHotspotManager
 import com.pulseshare.app.core.discovery.WifiDirectManager
+import com.pulseshare.app.core.net.AddressRules
+import com.pulseshare.app.core.net.NetworkUtils
+import com.pulseshare.app.core.net.WifiJoiner
 import com.pulseshare.app.core.protocol.CompletedTransferRecord
 import com.pulseshare.app.core.protocol.FileTransferEngine
 import com.pulseshare.app.core.qr.QrCodeGenerator
@@ -51,6 +54,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val lanDiscovery = LanDiscoveryManager(ctx)
     private val wifiDirect = WifiDirectManager(ctx)
     private val hotspotManager = LocalHotspotManager(ctx)
+    private val wifiJoiner = WifiJoiner(ctx)
 
     private val _activeTransfers = MutableStateFlow<List<ActiveTransfer>>(emptyList())
     val activeTransfers: StateFlow<List<ActiveTransfer>> = _activeTransfers.asStateFlow()
@@ -134,7 +138,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isWebShareRunning = MutableStateFlow(false)
     val isWebShareRunning: StateFlow<Boolean> = _isWebShareRunning.asStateFlow()
 
-    private val _localIp = MutableStateFlow(lanDiscovery.getPrimaryLocalIp())
+    private val _localIp = MutableStateFlow(primaryIp())
     val localIp: StateFlow<String> = _localIp.asStateFlow()
 
     private val _statusBanner = MutableStateFlow<String?>(null)
@@ -153,15 +157,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         loadCategory(FileCategory.PHOTO)
-        refreshQrCodes()
+        // Addresses and credentials arrive asynchronously; keep the UI and QR codes current.
+        viewModelScope.launch { settings.collect { refreshQrCodes() } }
+        viewModelScope.launch { hotspotManager.hotspotInfo.collect { refreshLocalIp() } }
+        viewModelScope.launch { wifiDirect.group.collect { refreshLocalIp() } }
     }
 
     fun clearBanner() {
         _statusBanner.value = null
     }
 
+    private fun primaryIp(): String = NetworkUtils.localAddresses().firstOrNull() ?: "127.0.0.1"
+
     fun refreshLocalIp() {
-        _localIp.value = hotspotInfo.value?.gatewayIp ?: lanDiscovery.getPrimaryLocalIp()
+        _localIp.value = hotspotInfo.value?.gatewayIp?.takeIf { it.isNotBlank() } ?: primaryIp()
         refreshQrCodes()
     }
 
@@ -183,15 +192,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val s = settings.value
         val pin = _pairingPin.value
         val hs = hotspotInfo.value
+        val p2p = wifiDirect.group.value
         val receivePayload = QrCodeGenerator.buildPairingPayload(
-            host = hs?.gatewayIp ?: ip,
+            hosts = (listOf(ip) + NetworkUtils.localAddresses()).distinct().filter { it != "127.0.0.1" }.take(4),
             port = s.transferPort,
             pin = pin,
             deviceName = s.deviceName,
-            ssid = hs?.ssid,
-            password = hs?.password
+            ssid = hs?.ssid ?: p2p?.ssid,
+            password = hs?.password ?: p2p?.passphrase
         )
-        val webUrl = "http://${hs?.gatewayIp ?: ip}:${s.webSharePort}/?pin=$pin"
+        val webUrl = "http://$ip:${s.webSharePort}/?pin=$pin"
         viewModelScope.launch(Dispatchers.Default) {
             _receiveQrBitmap.value = QrCodeGenerator.generateBitmap(receivePayload)
             _webShareQrBitmap.value = QrCodeGenerator.generateBitmap(webUrl)
@@ -226,28 +236,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Parses the receiver's pairing QR code and starts sending immediately. */
+    /** Parses the receiver's pairing QR code, joins its Wi-Fi if needed, and sends. */
     fun sendFromQr(content: String) {
         val qr = runCatching { org.json.JSONObject(content) }.getOrNull()
-        val host = qr?.optString("host").orEmpty()
+        val array = qr?.optJSONArray("hosts")
+        val hosts = (List(array?.length() ?: 0) { array!!.optString(it) } + qr?.optString("host").orEmpty())
+            .filter { AddressRules.isPrivateIpv4(it) }
+            .distinct()
         val port = qr?.optInt("port") ?: 0
         val pin = qr?.optString("pin").orEmpty()
-        val isLocalIp = Regex("""^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)[0-9.]+$""").matches(host)
-        if (qr?.optString("app") != "PulseShare" || !isLocalIp || port !in 1024..65535) {
+        val ssid = qr?.optString("ssid").orEmpty()
+        val pass = qr?.optString("pass").orEmpty()
+        if (qr?.optString("app") != "PulseShare" || port !in 1024..65535 || (hosts.isEmpty() && ssid.isBlank())) {
             _statusBanner.value = ctx.getString(R.string.qr_invalid)
             return
         }
-        val ssid = qr.optString("ssid")
-        if (ssid.isNotBlank()) {
-            _statusBanner.value = ctx.getString(R.string.qr_wifi_hint, ssid, qr.optString("pass"))
+        val name = qr.optString("name")
+        launchSendJob(port, name.ifBlank { hosts.firstOrNull() ?: ssid }, pin) {
+            NetworkUtils.findReachable(ctx, hosts, port)?.let { return@launchSendJob Target(it) }
+            if (ssid.isNotBlank()) {
+                _statusBanner.value = ctx.getString(R.string.joining_wifi, ssid)
+                val network = wifiJoiner.join(ssid, pass)
+                if (network != null) {
+                    val candidates = (hosts + WifiDirectManager.GROUP_OWNER_IP).distinct()
+                    NetworkUtils.findReachable(ctx, candidates, port, network, attempts = 3)
+                        ?.let { return@launchSendJob Target(it, network) }
+                } else {
+                    error(ctx.getString(R.string.qr_wifi_hint, ssid, pass))
+                }
+            }
+            error(ctx.getString(R.string.err_unreachable))
         }
-        sendToPeer(
-            com.pulseshare.app.data.model.DevicePeer(
-                id = "qr_$host", name = qr.optString("name").ifBlank { host }, host = host,
-                port = port, transport = com.pulseshare.app.data.model.PeerTransport.MANUAL_IP
-            ),
-            pin
-        )
     }
 
     fun addUrisToSendSelection(uris: List<Uri>) {
@@ -281,7 +300,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startDiscovery() {
         refreshLocalIp()
         lanDiscovery.startDiscovery()
-        wifiDirect.startDiscovery(settings.value.transferPort)
+        wifiDirect.startDiscovery()
     }
 
     fun stopDiscovery() {
@@ -296,6 +315,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val pin = _pairingPin.value
         _isReceiving.value = true
         lanDiscovery.registerReceiver(s.deviceName, s.transferPort)
+        if (hotspotInfo.value == null) wifiDirect.startHosting()
         transferEngine.startServer(
             scope = viewModelScope,
             port = s.transferPort,
@@ -317,6 +337,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isReceiving.value = false
         transferEngine.stopServer()
         lanDiscovery.unregister()
+        // Leaving the screen must not tear down the link under a file that is still arriving.
+        val receivingNow = _activeTransfers.value.any {
+            it.direction == TransferDirection.RECEIVED &&
+                (it.status == TransferStatus.IN_PROGRESS || it.status == TransferStatus.VERIFYING)
+        }
+        if (!receivingNow) wifiDirect.stopHosting()
         if (!_isWebShareRunning.value) {
             TransferForegroundService.stop(ctx)
         }
@@ -325,77 +351,109 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleHotspot() {
         if (hotspotInfo.value != null) {
             hotspotManager.stopHotspot()
+            if (_isReceiving.value) wifiDirect.startHosting()
         } else {
+            wifiDirect.stopHosting() // many radios cannot run both at once
             hotspotManager.startHotspot()
-        }
-        viewModelScope.launch {
-            kotlinx.coroutines.delay(500)
-            refreshLocalIp()
         }
     }
 
     // ---- Sending ----
 
-    fun sendToPeer(peer: DevicePeer, pinOverride: String? = null) {
-        val files = _selectedFiles.value
-        if (files.isEmpty()) {
-            _statusBanner.value = "Select at least one file first"
-            return
-        }
-        val pinToUse = pinOverride?.trim()?.takeIf { it.isNotBlank() } ?: _pairingPin.value
-        if (peer.transport == com.pulseshare.app.data.model.PeerTransport.WIFI_DIRECT && !peer.deviceAddress.isNullOrBlank()) {
-            wifiDirect.connectToPeer(
-                deviceAddress = peer.deviceAddress,
-                onConnected = { host ->
-                    launchSendJob(host, peer.port, peer.name, pinToUse, files)
-                },
-                onError = { err -> _statusBanner.value = err }
-            )
-        } else {
-            launchSendJob(peer.host, peer.port, peer.name, pinToUse, files)
+    private class Target(val host: String, val network: android.net.Network? = null)
+
+    fun sendToPeer(peer: DevicePeer, pin: String) {
+        val address = peer.deviceAddress
+        launchSendJob(peer.port, peer.name, pin) {
+            if (peer.transport == com.pulseshare.app.data.model.PeerTransport.WIFI_DIRECT && address != null) {
+                val host = wifiDirect.connectToPeer(address).getOrThrow()
+                // DHCP on the new link can lag behind the connection event.
+                NetworkUtils.findReachable(ctx, listOf(host), peer.port, attempts = 5)
+                    ?.let { Target(it) } ?: error(ctx.getString(R.string.err_unreachable))
+            } else {
+                NetworkUtils.findReachable(ctx, listOf(peer.host), peer.port, attempts = 2)
+                    ?.let { Target(it) } ?: error(ctx.getString(R.string.err_unreachable))
+            }
         }
     }
 
     fun sendToManualIp(host: String, pin: String) {
         val cleanHost = host.trim()
         if (cleanHost.isBlank()) {
-            _statusBanner.value = "Enter a valid IP address"
+            _statusBanner.value = ctx.getString(R.string.err_enter_ip)
             return
         }
-        val files = _selectedFiles.value
-        if (files.isEmpty()) {
-            _statusBanner.value = "Select at least one file first"
-            return
+        val port = settings.value.transferPort
+        launchSendJob(port, cleanHost, pin) {
+            NetworkUtils.findReachable(ctx, listOf(cleanHost), port, attempts = 2)
+                ?.let { Target(it) } ?: error(ctx.getString(R.string.err_unreachable))
         }
-        launchSendJob(cleanHost, settings.value.transferPort, cleanHost, pin.trim().ifBlank { _pairingPin.value }, files)
     }
 
     private fun launchSendJob(
-        host: String,
         port: Int,
         peerName: String,
         pin: String,
-        files: List<ShareableFile>
+        connect: suspend () -> Target
     ) {
-        sendJob?.cancel()
+        val files = _selectedFiles.value
+        val cleanPin = pin.trim()
+        if (files.isEmpty()) {
+            _statusBanner.value = ctx.getString(R.string.err_select_files)
+            return
+        }
+        if (cleanPin.length != 6) {
+            _statusBanner.value = ctx.getString(R.string.err_enter_pin)
+            return
+        }
+        // Ignore double taps instead of cancelling a transfer that is already running.
+        if (sendJob?.isActive == true) {
+            _statusBanner.value = ctx.getString(R.string.err_send_busy)
+            return
+        }
         val s = settings.value
-        TransferForegroundService.update(ctx, ctx.getString(R.string.app_name), "Connecting to $peerName…", 0)
+        TransferForegroundService.update(ctx, ctx.getString(R.string.app_name), ctx.getString(R.string.connecting_to, peerName), 0)
         sendJob = viewModelScope.launch {
-            transferEngine.sendFiles(
-                host = host,
-                port = port,
-                peerName = peerName,
-                senderName = s.deviceName,
-                pairingPin = pin,
-                files = files,
-                encrypted = s.encryptionEnabled,
-                verifySha256 = s.verifySha256,
-                chunkSizeKb = s.chunkSizeKb
-            )
-            if (!_isReceiving.value && !_isWebShareRunning.value) {
-                TransferForegroundService.stop(ctx)
+            try {
+                val target = connect()
+                transferEngine.sendFiles(
+                    host = target.host,
+                    port = port,
+                    peerName = peerName,
+                    senderName = s.deviceName,
+                    pairingPin = cleanPin,
+                    files = files,
+                    encrypted = s.encryptionEnabled,
+                    verifySha256 = s.verifySha256,
+                    chunkSizeKb = s.chunkSizeKb,
+                    network = target.network
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusBanner.value = e.message ?: ctx.getString(R.string.err_unreachable)
+            } finally {
+                wifiJoiner.release()
+                if (!_isReceiving.value) wifiDirect.removeGroup()
+                if (!_isReceiving.value && !_isWebShareRunning.value) {
+                    TransferForegroundService.stop(ctx)
+                }
             }
         }
+    }
+
+    fun cancelTransfers() {
+        sendJob?.cancel()
+        transferEngine.cancelTransfers()
+        // Files still waiting in the queue never start, so close them out here.
+        _activeTransfers.update { list ->
+            list.map { if (it.isRunning) it.copy(status = TransferStatus.CANCELLED) else it }
+        }
+        if (!_isReceiving.value && !_isWebShareRunning.value) TransferForegroundService.stop(ctx)
+    }
+
+    fun clearFinishedTransfers() {
+        _activeTransfers.update { list -> list.filter { it.isRunning } }
     }
 
     // ---- WebShare ----
@@ -436,7 +494,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleProgress(progress: ActiveTransfer) {
         _activeTransfers.update { list ->
             val filtered = list.filterNot { it.id == progress.id }
-            (listOf(progress) + filtered).take(6)
+            (listOf(progress) + filtered).take(100)
         }
         if (progress.status == TransferStatus.IN_PROGRESS) {
             val pct = (progress.progress * 100).toInt().coerceIn(0, 100)
@@ -533,6 +591,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lanDiscovery.stopDiscovery()
         lanDiscovery.unregister()
         wifiDirect.stopAndRelease()
+        wifiJoiner.release()
         hotspotManager.stopHotspot()
         TransferForegroundService.stop(ctx)
     }

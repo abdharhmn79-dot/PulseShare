@@ -42,6 +42,7 @@ import com.pulseshare.app.R
 import com.pulseshare.app.core.discovery.HotspotInfo
 import com.pulseshare.app.data.model.ActiveTransfer
 import com.pulseshare.app.ui.components.ActiveTransferCard
+import com.pulseshare.app.ui.components.TransferSummaryCard
 import com.pulseshare.app.ui.components.QrCodeCard
 import com.pulseshare.app.ui.components.RadarPulseView
 import com.pulseshare.app.ui.components.StatusPill
@@ -63,6 +64,8 @@ fun ReceiveScreen(
     onStopReceiving: () -> Unit,
     onRegeneratePin: () -> Unit,
     onToggleHotspot: () -> Unit,
+    onCancelTransfers: () -> Unit,
+    onClearTransfers: () -> Unit,
     onBack: () -> Unit
 ) {
     DisposableEffect(Unit) {
@@ -194,10 +197,10 @@ fun ReceiveScreen(
 
             if (activeTransfers.isNotEmpty()) {
                 item {
-                    Text(
-                        text = stringResource(R.string.active_transfers),
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.fillMaxWidth()
+                    TransferSummaryCard(
+                        transfers = activeTransfers,
+                        onCancel = onCancelTransfers,
+                        onClear = onClearTransfers
                     )
                 }
                 items(activeTransfers, key = { it.id }) { t ->

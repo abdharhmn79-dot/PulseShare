@@ -2,12 +2,15 @@ package com.pulseshare.app.core.protocol
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.pulseshare.app.R
 import com.pulseshare.app.core.crypto.TransferCrypto
+import com.pulseshare.app.core.net.NetworkUtils
 import com.pulseshare.app.core.util.Formatters
 import com.pulseshare.app.data.model.ActiveTransfer
 import com.pulseshare.app.data.model.ShareableFile
@@ -18,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.isActive
@@ -27,9 +31,11 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -67,6 +73,46 @@ class FileTransferEngine(
     private var serverSocket: ServerSocket? = null
     private var serverJob: Job? = null
 
+    private val liveSockets = java.util.Collections.synchronizedSet(mutableSetOf<Socket>())
+
+    @Volatile
+    private var cancelGeneration = 0
+
+    // Senders cut off by the receiver are refused briefly, or their retry would undo the cancel.
+    private val refusedUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** Stops every running send and receive by closing its socket. */
+    fun cancelTransfers() {
+        cancelGeneration++
+        val until = System.currentTimeMillis() + 15_000
+        synchronized(liveSockets) { liveSockets.toList() }
+            .filter { it.localPort == serverSocket?.localPort }
+            .forEach { socket -> socket.inetAddress?.hostAddress?.let { refusedUntil[it] = until } }
+        synchronized(liveSockets) { liveSockets.toList() }.forEach { runCatching { it.close() } }
+    }
+
+    // Partial files currently being written, so two identical transfers never share one.
+    private val partsInUse = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    // Brute-force guard for the 6-digit PIN.
+    private var badPinCount = 0
+    private var lockedUntil = 0L
+
+    @Synchronized
+    private fun checkPin(valid: () -> Boolean): String? {
+        val now = System.currentTimeMillis()
+        if (now < lockedUntil) return TransferProtocol.REASON_LOCKED
+        if (valid()) {
+            badPinCount = 0
+            return null
+        }
+        if (++badPinCount >= 5) {
+            badPinCount = 0
+            lockedUntil = now + 60_000
+        }
+        return TransferProtocol.REASON_BAD_PIN
+    }
+
     private val stagingDir: File
         get() = File(context.cacheDir, "staging").apply { mkdirs() }
 
@@ -81,11 +127,19 @@ class FileTransferEngine(
         onError: (String) -> Unit
     ) {
         stopServer()
+        badPinCount = 0
+        lockedUntil = 0L
         serverJob = scope.launch(Dispatchers.IO) {
+            val expiry = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+            stagingDir.listFiles()?.filter { it.lastModified() < expiry }?.forEach { it.delete() }
             try {
                 val socket = ServerSocket().apply {
                     reuseAddress = true
                     bind(InetSocketAddress(port))
+                }
+                if (!isActive) { // stopped while binding
+                    socket.close()
+                    return@launch
                 }
                 serverSocket = socket
                 while (isActive && !socket.isClosed) {
@@ -126,14 +180,27 @@ class FileTransferEngine(
         var peerName = socket.inetAddress?.hostAddress ?: "Unknown"
         var encrypted = false
 
+        val generation = cancelGeneration
+        liveSockets.add(socket)
         socket.use { s ->
             s.tcpNoDelay = true
             s.soTimeout = 30_000
             val input = DataInputStream(BufferedInputStream(s.getInputStream(), 256 * 1024))
             val output = DataOutputStream(BufferedOutputStream(s.getOutputStream(), 64 * 1024))
 
+            // A sender first probes reachability by connecting and closing; that is not a transfer.
+            val header = try {
+                TransferProtocol.readHeader(input)
+            } catch (_: EOFException) {
+                return
+            } catch (_: Exception) {
+                return // not a PulseShare v2 client
+            }
+
+            var stagedFile: File? = null
+            var claimedPart: String? = null
+            var resumable = false
             try {
-                val header = TransferProtocol.readHeader(input)
                 transferId = header.transferId
                 safeName = Formatters.sanitizeFileName(header.fileName)
                 mimeType = header.mimeType.ifBlank { "application/octet-stream" }
@@ -141,22 +208,45 @@ class FileTransferEngine(
                 peerName = header.senderName.ifBlank { peerName }
                 encrypted = header.encrypted
 
-                val sessionKey = if (encrypted) {
-                    if (header.salt.size != TransferCrypto.SALT_LENGTH_BYTES ||
-                        header.iv.size != TransferCrypto.IV_LENGTH_BYTES
-                    ) {
-                        TransferProtocol.writeRejectedResponse(output, "Invalid encryption parameters")
-                        return
-                    }
-                    TransferCrypto.deriveSessionKey(pairingPin, header.salt)
-                } else null
+                if (header.salt.size != TransferCrypto.SALT_LENGTH_BYTES ||
+                    (encrypted && header.iv.size != TransferCrypto.IV_LENGTH_BYTES)
+                ) {
+                    TransferProtocol.writeRejectedResponse(output, "Invalid security parameters")
+                    return
+                }
+                val key = TransferCrypto.deriveSessionKey(pairingPin, header.salt)
+                val rejection = checkPin {
+                    MessageDigest.isEqual(
+                        header.authProof,
+                        TransferCrypto.authProof(key, header.transferId, header.fileName, header.fileSize, encrypted)
+                    )
+                }
+                if (rejection != null) {
+                    TransferProtocol.writeRejectedResponse(output, rejection)
+                    return
+                }
+                val refused = refusedUntil[s.inetAddress?.hostAddress.orEmpty()] ?: 0L
+                if (System.currentTimeMillis() < refused) {
+                    TransferProtocol.writeRejectedResponse(output, TransferProtocol.REASON_CANCELLED)
+                    return
+                }
+                val sessionKey = if (encrypted) key else null
 
-                val stagedFile = File(stagingDir, "${transferId.take(12)}_$safeName.part")
-                // Resume only for unencrypted or fresh streams to keep GCM offsets deterministic
-                val resumeOffset = if (!encrypted && stagedFile.exists() && stagedFile.length() < fileSize) {
-                    stagedFile.length()
+                // Name partial files by content, so a retry finds them. Nothing from the network
+                // shapes the path except through a hash.
+                val contentKey = TransferCrypto.sha256Hex(
+                    "${header.expectedSha256}|${header.fileName}|$fileSize".toByteArray(Charsets.UTF_8)
+                )
+                resumable = verifySha256 && header.expectedSha256.isNotBlank() && partsInUse.add(contentKey)
+                if (resumable) claimedPart = contentKey
+                val staged = File(stagingDir, (if (resumable) contentKey else UUID.randomUUID().toString()) + ".part")
+                stagedFile = staged
+                // Safe with encryption too: each connection has a fresh salt, IV and chunk counter,
+                // and the SHA-256 of the whole file is verified at the end.
+                val resumeOffset = if (resumable && staged.length() < fileSize) {
+                    staged.length()
                 } else {
-                    if (stagedFile.exists()) stagedFile.delete()
+                    staged.delete()
                     0L
                 }
 
@@ -171,7 +261,7 @@ class FileTransferEngine(
 
                 // Pre-hash existing bytes if resuming
                 if (resumeOffset > 0L && shaDigest != null) {
-                    FileInputStream(stagedFile).use { existing ->
+                    FileInputStream(staged).use { existing ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
                             val r = existing.read(buf)
@@ -195,7 +285,7 @@ class FileTransferEngine(
                     )
                 )
 
-                FileOutputStream(stagedFile, resumeOffset > 0L).use { fos ->
+                FileOutputStream(staged, resumeOffset > 0L).use { fos ->
                     while (true) {
                         val chunkLen = input.readInt()
                         if (chunkLen == 0) break
@@ -241,7 +331,7 @@ class FileTransferEngine(
                 }
 
                 if (fileSize > 0L && received != fileSize) {
-                    stagedFile.delete()
+                    staged.delete()
                     output.writeByte(TransferProtocol.ACK_FAILED.toInt())
                     output.writeUTF("Incomplete file")
                     output.flush()
@@ -271,7 +361,7 @@ class FileTransferEngine(
                 }
 
                 if (!shaValid) {
-                    stagedFile.delete()
+                    staged.delete()
                     output.writeByte(TransferProtocol.ACK_FAILED.toInt())
                     output.writeUTF("SHA-256 verification failed")
                     output.flush()
@@ -279,8 +369,8 @@ class FileTransferEngine(
                 }
 
                 // Atomically publish from private staging directory into safe Downloads/PulseShare
-                val savedUri = publishStagedFile(stagedFile, safeName, mimeType)
-                stagedFile.delete()
+                val savedUri = publishStagedFile(staged, safeName, mimeType)
+                staged.delete()
 
                 output.writeByte(TransferProtocol.ACK_OK.toInt())
                 output.writeUTF("OK")
@@ -319,6 +409,8 @@ class FileTransferEngine(
                     )
                 )
             } catch (e: Exception) {
+                // Keep a partial file after a dropped link so the next attempt continues from it.
+                if (!resumable || e is SecurityException) stagedFile?.delete()
                 val duration = (System.currentTimeMillis() - startTime).coerceAtLeast(1L)
                 val msg = if (e.message?.contains("AEAD") == true || e.message?.contains("Tag mismatch") == true) {
                     "PIN mismatch or corrupted encrypted packet"
@@ -334,7 +426,7 @@ class FileTransferEngine(
                         speedBytesPerSec = 0L,
                         direction = TransferDirection.RECEIVED,
                         peerName = peerName,
-                        status = TransferStatus.FAILED,
+                        status = if (generation != cancelGeneration) TransferStatus.CANCELLED else TransferStatus.FAILED,
                         encrypted = encrypted,
                         errorMessage = msg
                     )
@@ -346,7 +438,7 @@ class FileTransferEngine(
                         mimeType = mimeType,
                         fileSize = fileSize,
                         direction = TransferDirection.RECEIVED,
-                        status = TransferStatus.FAILED,
+                        status = if (generation != cancelGeneration) TransferStatus.CANCELLED else TransferStatus.FAILED,
                         peerName = peerName,
                         localUri = null,
                         sha256 = null,
@@ -355,6 +447,9 @@ class FileTransferEngine(
                         durationMs = duration
                     )
                 )
+            } finally {
+                claimedPart?.let { partsInUse.remove(it) }
+                liveSockets.remove(s)
             }
         }
     }
@@ -368,32 +463,56 @@ class FileTransferEngine(
         files: List<ShareableFile>,
         encrypted: Boolean,
         verifySha256: Boolean,
-        chunkSizeKb: Int
+        chunkSizeKb: Int,
+        network: Network? = null
     ) = withContext(Dispatchers.IO) {
         val chunkBytes = (chunkSizeKb.coerceIn(32, 512)) * 1024
         val slots = Semaphore(3)
-        coroutineScope {
-          files.forEach { file ->
-            launch {
-              slots.withPermit {
-                sendSingleFile(
-                host = host,
-                port = port,
-                peerName = peerName,
-                senderName = senderName,
-                pairingPin = pairingPin,
-                file = file,
-                encrypted = encrypted,
-                verifySha256 = verifySha256,
-                chunkSizeBytes = chunkBytes
+        val generation = cancelGeneration
+        val queue = files.map { UUID.randomUUID().toString() to it }
+        queue.forEach { (id, file) ->
+            onProgress(
+                ActiveTransfer(
+                    id = id,
+                    fileName = Formatters.sanitizeFileName(file.name),
+                    fileSize = file.sizeBytes,
+                    bytesTransferred = 0L,
+                    speedBytesPerSec = 0L,
+                    direction = TransferDirection.SENT,
+                    peerName = peerName,
+                    status = TransferStatus.QUEUED,
+                    encrypted = encrypted
                 )
-              }
+            )
+        }
+        coroutineScope {
+            queue.forEach { (id, file) ->
+                launch {
+                    slots.withPermit {
+                        if (generation != cancelGeneration) return@withPermit
+                        sendSingleFile(
+                            transferId = id,
+                            generation = generation,
+                            host = host,
+                            port = port,
+                            peerName = peerName,
+                            senderName = senderName,
+                            pairingPin = pairingPin,
+                            file = file,
+                            encrypted = encrypted,
+                            verifySha256 = verifySha256,
+                            chunkSizeBytes = chunkBytes,
+                            network = network
+                        )
+                    }
+                }
             }
-          }
         }
     }
 
     private suspend fun sendSingleFile(
+        transferId: String,
+        generation: Int,
         host: String,
         port: Int,
         peerName: String,
@@ -402,10 +521,10 @@ class FileTransferEngine(
         file: ShareableFile,
         encrypted: Boolean,
         verifySha256: Boolean,
-        chunkSizeBytes: Int
+        chunkSizeBytes: Int,
+        network: Network?
     ) {
         val startTime = System.currentTimeMillis()
-        val transferId = UUID.randomUUID().toString()
         val safeName = Formatters.sanitizeFileName(file.name)
 
         onProgress(
@@ -423,14 +542,19 @@ class FileTransferEngine(
         )
 
         try {
-            val expectedSha = if (verifySha256 && !encrypted) computeSha256(file.uri) else ""
-            val salt = if (encrypted) TransferCrypto.generateSalt() else ByteArray(0)
+            val expectedSha = if (verifySha256) computeSha256(file.uri) else ""
+            val salt = TransferCrypto.generateSalt()
             val iv = if (encrypted) TransferCrypto.generateIv() else ByteArray(0)
-            val sessionKey = if (encrypted) TransferCrypto.deriveSessionKey(pairingPin, salt) else null
+            val key = TransferCrypto.deriveSessionKey(pairingPin, salt)
+            val sessionKey = if (encrypted) key else null
 
-            Socket().use { socket ->
+            var attempt = 0
+            while (true) try {
+            NetworkUtils.openSocket(context, host, port, network, 10_000).use { socket ->
+                liveSockets.add(socket)
+                if (generation != cancelGeneration) throw CancellationException("Cancelled")
+                try {
                 socket.tcpNoDelay = true
-                socket.connect(InetSocketAddress(host, port), 10_000)
                 socket.soTimeout = 30_000
 
                 val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 256 * 1024))
@@ -445,14 +569,22 @@ class FileTransferEngine(
                     encrypted = encrypted,
                     salt = salt,
                     iv = iv,
-                    expectedSha256 = expectedSha
+                    expectedSha256 = expectedSha,
+                    authProof = TransferCrypto.authProof(key, transferId, safeName, file.sizeBytes, encrypted)
                 )
                 TransferProtocol.writeHeader(output, header)
 
                 val response = input.readByte()
                 if (response != TransferProtocol.RESPONSE_READY) {
                     val reason = runCatching { input.readUTF() }.getOrDefault("Rejected by receiver")
-                    throw IllegalStateException(reason)
+                    throw IllegalStateException(
+                        when (reason) {
+                            TransferProtocol.REASON_BAD_PIN -> context.getString(R.string.err_wrong_pin)
+                            TransferProtocol.REASON_CANCELLED -> context.getString(R.string.err_cancelled_by_peer)
+                            TransferProtocol.REASON_LOCKED -> context.getString(R.string.err_pin_locked)
+                            else -> reason
+                        }
+                    )
                 }
 
                 val resumeOffset = input.readLong().coerceAtLeast(0L)
@@ -466,7 +598,11 @@ class FileTransferEngine(
                         var toSkip = resumeOffset
                         while (toSkip > 0L) {
                             val skipped = stream.skip(toSkip)
-                            if (skipped <= 0L) break
+                            if (skipped <= 0L) {
+                                if (stream.read() < 0) break
+                                toSkip--
+                                continue
+                            }
                             toSkip -= skipped
                         }
                     }
@@ -531,6 +667,8 @@ class FileTransferEngine(
                     )
                 )
 
+                // The receiver still has to verify and copy the file; large files take minutes.
+                socket.soTimeout = 5 * 60_000
                 val ack = input.readByte()
                 val ackMsg = runCatching { input.readUTF() }.getOrDefault("")
                 if (ack != TransferProtocol.ACK_OK) {
@@ -569,10 +707,20 @@ class FileTransferEngine(
                         durationMs = duration
                     )
                 )
+                } finally {
+                    liveSockets.remove(socket)
+                }
+            }
+                break
+            } catch (e: IOException) {
+                // Dropped link: retry; the receiver reports how much it already has.
+                if (generation != cancelGeneration || ++attempt >= 3) throw e
+                delay(1_500L * attempt)
             }
         } catch (e: Exception) {
             val duration = (System.currentTimeMillis() - startTime).coerceAtLeast(1L)
-            val status = if (e is CancellationException) TransferStatus.CANCELLED else TransferStatus.FAILED
+            val cancelled = e is CancellationException || generation != cancelGeneration
+            val status = if (cancelled) TransferStatus.CANCELLED else TransferStatus.FAILED
             onProgress(
                 ActiveTransfer(
                     id = transferId,
@@ -584,7 +732,7 @@ class FileTransferEngine(
                     peerName = peerName,
                     status = status,
                     encrypted = encrypted,
-                    errorMessage = e.message ?: "Send failed"
+                    errorMessage = if (cancelled) null else e.message ?: "Send failed"
                 )
             )
             onCompleted(

@@ -6,6 +6,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.pulseshare.app.core.net.NetworkUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,7 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 data class HotspotInfo(
     val ssid: String,
     val password: String,
-    val gatewayIp: String = "192.168.43.1"
+    val gatewayIp: String
 )
 
 /**
@@ -36,6 +37,7 @@ class LocalHotspotManager(context: Context) {
     fun startHotspot() {
         if (reservation != null) return
         _error.value = null
+        val before = NetworkUtils.localAddresses().toSet()
         runCatching {
             wifiManager.startLocalOnlyHotspot(
                 object : WifiManager.LocalOnlyHotspotCallback() {
@@ -53,7 +55,7 @@ class LocalHotspotManager(context: Context) {
                             ssid = cfg?.SSID?.trim('"').orEmpty()
                             pass = cfg?.preSharedKey?.trim('"').orEmpty()
                         }
-                        _hotspotInfo.value = HotspotInfo(ssid = ssid, password = pass)
+                        publishWhenAddressed(res, ssid, pass, before)
                     }
 
                     override fun onStopped() {
@@ -71,6 +73,30 @@ class LocalHotspotManager(context: Context) {
             )
         }.onFailure {
             _error.value = it.message ?: "Local hotspot unavailable"
+        }
+    }
+
+    /**
+     * The hotspot subnet is random on Android 11+, so read it from the new interface.
+     * The address can appear a moment after onStarted, hence the retries.
+     */
+    private fun publishWhenAddressed(
+        owner: WifiManager.LocalOnlyHotspotReservation,
+        ssid: String,
+        password: String,
+        before: Set<String>,
+        attempt: Int = 0
+    ) {
+        if (reservation !== owner) return
+        val now = NetworkUtils.localAddresses()
+        val address = now.firstOrNull { it !in before } ?: now.firstOrNull().takeIf { attempt >= 10 }
+        if (address != null || attempt >= 10) {
+            _hotspotInfo.value = HotspotInfo(ssid, password, address.orEmpty())
+        } else {
+            Handler(Looper.getMainLooper()).postDelayed(
+                { publishWhenAddressed(owner, ssid, password, before, attempt + 1) },
+                300
+            )
         }
     }
 

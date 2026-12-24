@@ -36,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -208,11 +209,12 @@ fun ActiveTransferCard(transfer: ActiveTransfer, modifier: Modifier = Modifier) 
             ) {
                 Text(
                     text = transfer.errorMessage ?: when (transfer.status) {
-                        TransferStatus.CONNECTING -> "Connecting…"
-                        TransferStatus.VERIFYING -> "Verifying SHA-256…"
-                        TransferStatus.COMPLETED -> if (transfer.sha256Verified) "Completed • SHA-256 ✓" else "Completed ✓"
-                        TransferStatus.FAILED -> "Failed"
-                        TransferStatus.CANCELLED -> "Cancelled"
+                        TransferStatus.QUEUED -> stringResource(R.string.status_queued)
+                        TransferStatus.CONNECTING -> stringResource(R.string.status_connecting)
+                        TransferStatus.VERIFYING -> stringResource(R.string.status_verifying)
+                        TransferStatus.COMPLETED -> stringResource(if (transfer.sha256Verified) R.string.status_verified else R.string.status_completed)
+                        TransferStatus.FAILED -> stringResource(R.string.status_failed)
+                        TransferStatus.CANCELLED -> stringResource(R.string.status_cancelled)
                         else -> "${(transfer.progress * 100).toInt()}% • ${Formatters.formatSpeed(transfer.speedBytesPerSec)}"
                     },
                     style = MaterialTheme.typography.labelMedium,
@@ -220,12 +222,70 @@ fun ActiveTransferCard(transfer: ActiveTransfer, modifier: Modifier = Modifier) 
                 )
                 if (transfer.status == TransferStatus.IN_PROGRESS) {
                     Text(
-                        text = "ETA ${Formatters.formatEta(transfer.etaSeconds)}",
+                        text = stringResource(R.string.eta_value, Formatters.formatEta(transfer.etaSeconds)),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
+        }
+    }
+}
+
+/** Overall progress of the current batch, with cancel while running and clear once done. */
+@Composable
+fun TransferSummaryCard(
+    transfers: List<ActiveTransfer>,
+    onCancel: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val running = transfers.any { it.isRunning }
+    val done = transfers.count { it.status == TransferStatus.COMPLETED }
+    val total = transfers.sumOf { it.fileSize }
+    val moved = transfers.sumOf {
+        if (it.status == TransferStatus.COMPLETED) it.fileSize else it.bytesTransferred
+    }
+    val speed = transfers.filter { it.status == TransferStatus.IN_PROGRESS }.sumOf { it.speedBytesPerSec }
+    val fraction = if (total > 0L) (moved.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.summary_files, done, transfers.size),
+                    style = MaterialTheme.typography.titleMedium
+                )
+                TextButton(onClick = if (running) onCancel else onClear) {
+                    Text(stringResource(if (running) R.string.action_cancel else R.string.action_clear))
+                }
+            }
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(99.dp)),
+                color = PulseCyan
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = buildString {
+                    append("${(fraction * 100).toInt()}% • ")
+                    append("${Formatters.formatBytes(moved)} / ${Formatters.formatBytes(total)}")
+                    if (speed > 0L) {
+                        append(" • ${Formatters.formatSpeed(speed)}")
+                        append(" • ${Formatters.formatEta((total - moved).coerceAtLeast(0L) / speed)}")
+                    }
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

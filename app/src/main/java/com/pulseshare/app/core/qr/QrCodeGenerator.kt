@@ -37,16 +37,26 @@ object QrCodeGenerator {
     }
 
     fun buildPairingPayload(
-        host: String,
+        hosts: List<String>,
         port: Int,
         pin: String,
         deviceName: String,
         ssid: String? = null,
         password: String? = null
     ): String {
-        val safeName = deviceName.replace("\"", "'")
-        val safeSsid = ssid?.replace("\"", "'").orEmpty()
-        val safePass = password?.replace("\"", "'").orEmpty()
-        return """{"app":"PulseShare","host":"$host","port":$port,"pin":"$pin","name":"$safeName","ssid":"$safeSsid","pass":"$safePass"}"""
+        fun quote(value: String) = buildString {
+            append('"')
+            value.forEach {
+                when {
+                    it == '"' || it == '\\' -> append('\\').append(it)
+                    it < ' ' -> append(' ')
+                    else -> append(it)
+                }
+            }
+            append('"')
+        }
+        val list = hosts.joinToString(",", "[", "]") { quote(it) }
+        return """{"app":"PulseShare","hosts":$list,"port":$port,"pin":${quote(pin)},""" +
+            """"name":${quote(deviceName)},"ssid":${quote(ssid.orEmpty())},"pass":${quote(password.orEmpty())}}"""
     }
 }

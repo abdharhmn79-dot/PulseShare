@@ -46,6 +46,10 @@ class WebShareServer(
     private var currentPin: String = ""
     private var sharedFilesProvider: () -> List<ShareableFile> = { emptyList() }
 
+    // Brute-force guard: a 6-digit PIN over HTTP can otherwise be guessed quickly.
+    private var badPinCount = 0
+    private var lockedUntil = 0L
+
     val isRunning: Boolean
         get() = serverSocket?.let { !it.isClosed } == true
 
@@ -58,12 +62,18 @@ class WebShareServer(
     ) {
         stop()
         currentPin = pin
+        badPinCount = 0
+        lockedUntil = 0L
         sharedFilesProvider = filesProvider
         serverJob = scope.launch(Dispatchers.IO) {
             try {
                 val socket = ServerSocket().apply {
                     reuseAddress = true
                     bind(InetSocketAddress(port))
+                }
+                if (!isActive) {
+                    socket.close()
+                    return@launch
                 }
                 serverSocket = socket
                 onLog("WebShare listening on port $port")
@@ -73,7 +83,8 @@ class WebShareServer(
                     } catch (_: Exception) {
                         break
                     }
-                    launch(Dispatchers.IO) { handleRequest(client) }
+                    // An idle or dropped browser connection must never crash the app.
+                    launch(Dispatchers.IO) { runCatching { handleRequest(client) } }
                 }
             } catch (e: Exception) {
                 if (e !is CancellationException) {
@@ -104,7 +115,7 @@ class WebShareServer(
             val fullPath = parts[1]
 
             val headers = mutableMapOf<String, String>()
-            while (true) {
+            while (headers.size < 100) {
                 val line = readLineAscii(input) ?: break
                 if (line.isEmpty()) break
                 val idx = line.indexOf(':')
@@ -155,9 +166,14 @@ class WebShareServer(
                             sendText(output, "401 Unauthorized", "application/json", """{"error":"Invalid PIN"}""")
                             return
                         }
-                        val rawName = URLDecoder.decode(queryParams["name"] ?: headers["x-file-name"] ?: "upload.bin", "UTF-8")
+                        // parseQuery already decoded the name; decoding twice breaks "%" and "+".
+                        val rawName = queryParams["name"] ?: headers["x-file-name"] ?: "upload.bin"
                         val safeName = Formatters.sanitizeFileName(rawName)
-                        val contentLen = headers["content-length"]?.toLongOrNull() ?: 0L
+                        val contentLen = headers["content-length"]?.toLongOrNull()
+                        if (contentLen == null || contentLen < 0L) {
+                            sendText(output, "411 Length Required", "text/plain; charset=utf-8", "Content-Length required")
+                            return
+                        }
                         val mimeType = headers["content-type"]?.substringBefore(';')
                             ?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
                             ?: "application/octet-stream"
@@ -165,23 +181,24 @@ class WebShareServer(
                         val stagingFile = File(context.cacheDir, "staging/web_${UUID.randomUUID()}_$safeName")
                         stagingFile.parentFile?.mkdirs()
 
-                        var remaining = contentLen
                         var totalRead = 0L
-                        FileOutputStream(stagingFile).use { fos ->
-                            val buf = ByteArray(128 * 1024)
-                            while (contentLen <= 0L || remaining > 0L) {
-                                val toRead = if (contentLen > 0L) minOf(buf.size.toLong(), remaining).toInt() else buf.size
-                                val r = input.read(buf, 0, toRead)
-                                if (r <= 0) break
-                                fos.write(buf, 0, r)
-                                totalRead += r
-                                remaining -= r
+                        val savedUri = try {
+                            FileOutputStream(stagingFile).use { fos ->
+                                val buf = ByteArray(128 * 1024)
+                                while (totalRead < contentLen) {
+                                    val toRead = minOf(buf.size.toLong(), contentLen - totalRead).toInt()
+                                    val r = input.read(buf, 0, toRead)
+                                    if (r <= 0) break
+                                    fos.write(buf, 0, r)
+                                    totalRead += r
+                                }
                             }
-                            fos.flush()
+                            // A cut-off upload must not be saved as a complete file.
+                            check(totalRead == contentLen) { "Incomplete upload" }
+                            transferEngine.publishStagedFile(stagingFile, safeName, mimeType)
+                        } finally {
+                            stagingFile.delete()
                         }
-
-                        val savedUri = transferEngine.publishStagedFile(stagingFile, safeName, mimeType)
-                        stagingFile.delete()
                         onLog("Uploaded $safeName (${Formatters.formatBytes(totalRead)}) ← $clientIp")
                         onFileUploaded(safeName, totalRead, savedUri)
                         sendText(output, "200 OK", "application/json", """{"ok":true,"name":"${escapeJson(safeName)}","size":$totalRead}""")
@@ -197,8 +214,19 @@ class WebShareServer(
         }
     }
 
+    @Synchronized
     private fun isAuthorized(providedPin: String): Boolean {
-        return currentPin.isNotEmpty() && TransferCrypto.constantTimeEquals(currentPin, providedPin.trim())
+        val now = System.currentTimeMillis()
+        if (currentPin.isEmpty() || now < lockedUntil) return false
+        if (TransferCrypto.constantTimeEquals(currentPin, providedPin.trim())) {
+            badPinCount = 0
+            return true
+        }
+        if (++badPinCount >= 5) {
+            badPinCount = 0
+            lockedUntil = now + 60_000
+        }
+        return false
     }
 
     private fun streamFileDownload(output: BufferedOutputStream, file: ShareableFile) {
@@ -252,6 +280,7 @@ class WebShareServer(
                 val end = if (prev == '\r'.code && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
                 return String(bytes, 0, end, Charsets.UTF_8)
             }
+            if (baos.size() >= 8192) return null
             baos.write(b)
             prev = b
         }

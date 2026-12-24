@@ -4,16 +4,21 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 
 /**
- * PulseShare binary wire protocol v1:
+ * PulseShare binary wire protocol v2:
  *  - Magic header ("PSH1") + version byte
  *  - Transfer metadata header (id, sanitized name, mimeType, fileSize, senderName, encrypted, salt, iv, expectedSha256)
+ *  - Header ends with HMAC proof that the sender knows the pairing PIN
  *  - Receiver sends status response (READY + resumeOffset, or REJECTED + reason)
  *  - Framed chunks: chunkLen (Int), chunkIndex (Long), payloadBytes (end marker chunkLen == 0)
  *  - Receiver verifies SHA-256 & sends final ACK (OK / ERROR + message)
  */
 object TransferProtocol {
     const val MAGIC = "PSH1"
-    const val VERSION: Byte = 1
+    const val VERSION: Byte = 2
+
+    const val REASON_BAD_PIN = "BAD_PIN"
+    const val REASON_LOCKED = "LOCKED"
+    const val REASON_CANCELLED = "CANCELLED"
 
     const val RESPONSE_READY: Byte = 1
     const val RESPONSE_REJECTED: Byte = 2
@@ -30,7 +35,8 @@ object TransferProtocol {
         val encrypted: Boolean,
         val salt: ByteArray,
         val iv: ByteArray,
-        val expectedSha256: String
+        val expectedSha256: String,
+        val authProof: ByteArray = ByteArray(0)
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -43,7 +49,8 @@ object TransferProtocol {
                 encrypted == other.encrypted &&
                 salt.contentEquals(other.salt) &&
                 iv.contentEquals(other.iv) &&
-                expectedSha256 == other.expectedSha256
+                expectedSha256 == other.expectedSha256 &&
+                authProof.contentEquals(other.authProof)
         }
 
         override fun hashCode(): Int {
@@ -56,6 +63,7 @@ object TransferProtocol {
             result = 31 * result + salt.contentHashCode()
             result = 31 * result + iv.contentHashCode()
             result = 31 * result + expectedSha256.hashCode()
+            result = 31 * result + authProof.contentHashCode()
             return result
         }
     }
@@ -74,6 +82,8 @@ object TransferProtocol {
         out.writeInt(header.iv.size)
         if (header.iv.isNotEmpty()) out.write(header.iv)
         out.writeUTF(header.expectedSha256)
+        out.writeInt(header.authProof.size)
+        out.write(header.authProof)
         out.flush()
     }
 
@@ -103,6 +113,9 @@ object TransferProtocol {
         val iv = ByteArray(ivLen).also { if (ivLen > 0) input.readFully(it) }
 
         val expectedSha256 = input.readUTF()
+        val proofLen = input.readInt()
+        require(proofLen in 0..64) { "Invalid proof length: $proofLen" }
+        val authProof = ByteArray(proofLen).also { input.readFully(it) }
 
         return TransferHeader(
             transferId = transferId,
@@ -113,7 +126,8 @@ object TransferProtocol {
             encrypted = encrypted,
             salt = salt,
             iv = iv,
-            expectedSha256 = expectedSha256
+            expectedSha256 = expectedSha256,
+            authProof = authProof
         )
     }
 

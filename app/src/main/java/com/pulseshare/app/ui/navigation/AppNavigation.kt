@@ -171,13 +171,14 @@ fun AppNavigation(
                 ConnectScreen(
                     peers = peers,
                     activeTransfers = activeTransfers,
-                    defaultPin = pairingPin,
                     wifiDirectStatus = wfdStatus,
                     onStartDiscovery = viewModel::startDiscovery,
                     onStopDiscovery = viewModel::stopDiscovery,
                     onSendToPeer = viewModel::sendToPeer,
                     onSendManual = viewModel::sendToManualIp,
                     onQrScanned = viewModel::sendFromQr,
+                    onCancelTransfers = viewModel::cancelTransfers,
+                    onClearTransfers = viewModel::clearFinishedTransfers,
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -196,6 +197,8 @@ fun AppNavigation(
                     onStopReceiving = viewModel::stopReceiving,
                     onRegeneratePin = viewModel::regeneratePin,
                     onToggleHotspot = viewModel::toggleHotspot,
+                    onCancelTransfers = viewModel::cancelTransfers,
+                    onClearTransfers = viewModel::clearFinishedTransfers,
                     onBack = { navController.popBackStack() }
                 )
             }

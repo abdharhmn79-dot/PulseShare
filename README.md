@@ -22,7 +22,7 @@ A modern, open-source, **offline**, **zero-ads**, **end-to-end encrypted** P2P f
 
 ## الخدمات والمزايا الكاملة المدمجة
 
-- **محرك نقل ثنائي مخصّص (`FileTransferEngine` + `TransferProtocol`)** عبر TCP بسرعات عالية (حزم قابلة للتعديل من `64 KB` إلى `512 KB`) مع عرض السرعة الفعلية والوقت المتبقي `ETA` وخاصية الاستئناف.
+- **محرك نقل ثنائي مخصّص (`FileTransferEngine` + `TransferProtocol`)** عبر TCP بسرعات عالية (حزم قابلة للتعديل من `64 KB` إلى `512 KB`) مع عرض السرعة الفعلية والوقت المتبقي `ETA`، واستئناف تلقائي بعد انقطاع الاتصال (يتطلب تفعيل تحقق `SHA-256`).
 - **تشفير كامل (`TransferCrypto`)**: اشتقاق مفتاح `AES-256-GCM` عبر `PBKDF2WithHmacSHA256` من رمز الاقتران `PIN` المكون من 6 أرقام، مع `nonce` فريد لكل حزمة وتحقق `SHA-256` قبل حفظ الملف.
 - **اكتشاف مزدوج للأجهزة**:
   - `WifiDirectManager`: عبر `WifiP2pManager` بدون راوتر أو إنترنت.
@@ -37,6 +37,14 @@ A modern, open-source, **offline**, **zero-ads**, **end-to-end encrypted** P2P f
 
 ---
 
+## طريقة الاتصال
+
+1. على الجهاز المستقبل افتح «استلام»: يُنشئ التطبيق مجموعة Wi-Fi Direct ويعرض باركود.
+2. على المرسل اختر الملفات ثم امسح الباركود. إذا كان الجهازان على شبكة واحدة يُرسل مباشرة، وإلا ينضم المرسل إلى شبكة المستقبل (Android 10+).
+3. بدون باركود: اختر الجهاز من القائمة أو أدخل عنوان IP، مع رمز PIN الظاهر على المستقبل.
+
+بروتوكول النقل الإصدار 2: يتحقق المستقبل من رمز PIN قبل قبول أي بيانات، ويقفل دقيقة بعد 5 محاولات خاطئة. يجب تحديث التطبيق على الجهازين. رمز من 6 أرقام لا يحمي من مهاجم يسجّل حزم الشبكة ويخمّن الرمز لاحقاً.
+
 ## هيكلة المشروع
 
 ```text
@@ -47,6 +55,7 @@ PulseShare/
     ├── core/
     │   ├── crypto/       # AES-256-GCM + SHA-256 + PIN
     │   ├── discovery/    # Wi-Fi Direct, mDNS NsdManager, LocalOnlyHotspot
+    │   ├── net/          # Address selection, socket binding, Wi-Fi join
     │   ├── protocol/     # Wire protocol & TCP transfer engine
     │   ├── qr/           # Offline ZXing QR generator
     │   ├── service/      # TransferForegroundService

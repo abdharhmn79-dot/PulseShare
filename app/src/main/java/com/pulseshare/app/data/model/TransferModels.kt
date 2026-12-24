@@ -29,6 +29,10 @@ data class ActiveTransfer(
     val errorMessage: String? = null,
     val savedUri: String? = null
 ) {
+    val isRunning: Boolean
+        get() = status != TransferStatus.COMPLETED && status != TransferStatus.FAILED &&
+            status != TransferStatus.CANCELLED
+
     val progress: Float
         get() = if (fileSize <= 0L) 0f else (bytesTransferred.toFloat() / fileSize.toFloat()).coerceIn(0f, 1f)
 

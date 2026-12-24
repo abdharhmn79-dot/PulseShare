@@ -10,15 +10,20 @@ import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
+import com.pulseshare.app.R
 import com.pulseshare.app.data.model.DevicePeer
 import com.pulseshare.app.data.model.PeerTransport
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Credentials that let a sender join the receiver's group like a normal Wi-Fi network. */
+data class P2pGroup(val ssid: String, val passphrase: String)
 
 /**
- * Android Wi-Fi Direct (P2P) manager for true offline device-to-device discovery
- * and direct group negotiation with no router or mobile data required.
+ * Wi-Fi Direct. The receiver owns the group (so its address is known); the sender joins as client.
  */
 class WifiDirectManager(private val context: Context) {
 
@@ -26,15 +31,14 @@ class WifiDirectManager(private val context: Context) {
         context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
     private var channel: WifiP2pManager.Channel? = null
     private var receiver: BroadcastReceiver? = null
+    private var pendingConnection: CompletableDeferred<WifiP2pInfo>? = null
+    private var hosting = false
 
     private val _peers = MutableStateFlow<List<DevicePeer>>(emptyList())
     val peers: StateFlow<List<DevicePeer>> = _peers.asStateFlow()
 
-    private val _groupOwnerIp = MutableStateFlow<String?>(null)
-    val groupOwnerIp: StateFlow<String?> = _groupOwnerIp.asStateFlow()
-
-    private val _isGroupOwner = MutableStateFlow(false)
-    val isGroupOwner: StateFlow<Boolean> = _isGroupOwner.asStateFlow()
+    private val _group = MutableStateFlow<P2pGroup?>(null)
+    val group: StateFlow<P2pGroup?> = _group.asStateFlow()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -51,7 +55,6 @@ class WifiDirectManager(private val context: Context) {
             addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION)
             addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION)
             addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
-            addAction(WifiP2pManager.WIFI_P2P_THIS_DEVICE_CHANGED_ACTION)
         }
         val r = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
@@ -61,7 +64,7 @@ class WifiDirectManager(private val context: Context) {
                     WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION -> {
                         val state = intent.getIntExtra(WifiP2pManager.EXTRA_WIFI_STATE, -1)
                         if (state != WifiP2pManager.WIFI_P2P_STATE_ENABLED) {
-                            _statusMessage.value = "Wi-Fi Direct disabled — enable Wi-Fi"
+                            _statusMessage.value = context.getString(R.string.wfd_disabled)
                         }
                     }
                 }
@@ -76,27 +79,59 @@ class WifiDirectManager(private val context: Context) {
         }
     }
 
+    private fun action(onDone: (success: Boolean) -> Unit) = object : WifiP2pManager.ActionListener {
+        override fun onSuccess() = onDone(true)
+        override fun onFailure(reason: Int) = onDone(false)
+    }
+
+    /** Receiver side: create a fresh group owned by this device. */
     @SuppressLint("MissingPermission")
-    fun startDiscovery(defaultPort: Int = DevicePeer.DEFAULT_TRANSFER_PORT) {
+    fun startHosting() {
         initialize()
         val mgr = manager ?: return
         val ch = channel ?: return
+        hosting = true
         runCatching {
-            mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {
-                    _statusMessage.value = "Wi-Fi Direct scanning active"
-                    requestPeers(defaultPort)
-                }
-
-                override fun onFailure(reason: Int) {
-                    _statusMessage.value = "Wi-Fi Direct scan unavailable (code $reason)"
+            mgr.removeGroup(ch, action {
+                if (!hosting) return@action
+                runCatching {
+                    mgr.createGroup(ch, action { created ->
+                        // Some devices refuse to create a group; stay discoverable instead.
+                        if (!created && hosting) startDiscovery()
+                    })
                 }
             })
         }
     }
 
+    fun stopHosting() {
+        if (!hosting) return
+        hosting = false
+        removeGroup()
+    }
+
+    fun removeGroup() {
+        _group.value = null
+        val mgr = manager ?: return
+        val ch = channel ?: return
+        runCatching { mgr.removeGroup(ch, null) }
+    }
+
     @SuppressLint("MissingPermission")
-    private fun requestPeers(defaultPort: Int = DevicePeer.DEFAULT_TRANSFER_PORT) {
+    fun startDiscovery() {
+        initialize()
+        val mgr = manager ?: return
+        val ch = channel ?: return
+        runCatching {
+            mgr.discoverPeers(ch, action { ok ->
+                _statusMessage.value = context.getString(if (ok) R.string.wfd_scanning else R.string.wfd_scan_failed)
+                if (ok) requestPeers()
+            })
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestPeers() {
         val mgr = manager ?: return
         val ch = channel ?: return
         runCatching {
@@ -105,8 +140,7 @@ class WifiDirectManager(private val context: Context) {
                     DevicePeer(
                         id = "wfd_${device.deviceAddress}",
                         name = device.deviceName.ifBlank { device.deviceAddress },
-                        host = _groupOwnerIp.value ?: "192.168.49.1",
-                        port = defaultPort,
+                        host = GROUP_OWNER_IP,
                         transport = PeerTransport.WIFI_DIRECT,
                         deviceAddress = device.deviceAddress
                     )
@@ -115,67 +149,82 @@ class WifiDirectManager(private val context: Context) {
         }
     }
 
+    /**
+     * Sender side. `connect()` succeeding only means the invitation was sent, so wait for the
+     * connection broadcast. Returns the receiver's address, or a failure with a readable message.
+     */
     @SuppressLint("MissingPermission")
-    fun connectToPeer(
-        deviceAddress: String,
-        onConnected: (groupOwnerHost: String) -> Unit,
-        onError: (String) -> Unit
-    ) {
+    suspend fun connectToPeer(deviceAddress: String): Result<String> {
         initialize()
-        val mgr = manager ?: run {
-            onError("Wi-Fi Direct not supported on this device")
-            return
-        }
-        val ch = channel ?: run {
-            onError("Wi-Fi Direct channel not ready")
-            return
-        }
+        val mgr = manager
+        val ch = channel
+        if (mgr == null || ch == null) return failure(R.string.wfd_unsupported)
+
+        val pending = CompletableDeferred<WifiP2pInfo>()
+        pendingConnection = pending
         val config = WifiP2pConfig().apply {
             this.deviceAddress = deviceAddress
             wps.setup = WpsInfo.PBC
+            groupOwnerIntent = 0 // prefer being the client
         }
         runCatching {
-            mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
-                override fun onSuccess() {
-                    _statusMessage.value = "Connecting via Wi-Fi Direct…"
-                    requestConnectionInfo { info ->
-                        val host = info.groupOwnerAddress?.hostAddress
-                        if (!host.isNullOrBlank()) {
-                            onConnected(host)
-                        }
-                    }
-                }
-
-                override fun onFailure(reason: Int) {
-                    onError("Wi-Fi Direct connection failed (code $reason)")
-                }
+            mgr.connect(ch, config, action { ok ->
+                if (!ok) pending.completeExceptionally(IllegalStateException())
             })
-        }.onFailure { onError(it.message ?: "Wi-Fi Direct error") }
+        }.onFailure { pending.completeExceptionally(it) }
+
+        // The other person has to accept the system dialog, so allow generous time.
+        val info = runCatching { withTimeoutOrNull(45_000) { pending.await() } }.getOrNull()
+        pendingConnection = null
+        val host = info?.groupOwnerAddress?.hostAddress
+        return when {
+            info == null || host == null -> {
+                runCatching { mgr.cancelConnect(ch, null) }
+                failure(R.string.wfd_timeout)
+            }
+            info.isGroupOwner -> {
+                removeGroup()
+                failure(R.string.wfd_wrong_owner)
+            }
+            else -> Result.success(host)
+        }
     }
 
-    private fun requestConnectionInfo(callback: ((WifiP2pInfo) -> Unit)? = null) {
+    private fun failure(message: Int): Result<String> =
+        Result.failure(IllegalStateException(context.getString(message)))
+
+    @SuppressLint("MissingPermission")
+    private fun requestConnectionInfo() {
         val mgr = manager ?: return
         val ch = channel ?: return
         runCatching {
             mgr.requestConnectionInfo(ch) { info ->
-                if (info.groupFormed) {
-                    _isGroupOwner.value = info.isGroupOwner
-                    _groupOwnerIp.value = info.groupOwnerAddress?.hostAddress
-                    callback?.invoke(info)
+                if (!info.groupFormed) {
+                    _group.value = null
+                    return@requestConnectionInfo
+                }
+                pendingConnection?.complete(info)
+                if (info.isGroupOwner && hosting) {
+                    runCatching {
+                        mgr.requestGroupInfo(ch) { g ->
+                            if (g != null) _group.value = P2pGroup(g.networkName, g.passphrase.orEmpty())
+                        }
+                    }
                 }
             }
         }
     }
 
     fun stopAndRelease() {
-        val mgr = manager
-        val ch = channel
-        if (mgr != null && ch != null) {
-            runCatching { mgr.stopPeerDiscovery(ch, null) }
-            runCatching { mgr.removeGroup(ch, null) }
-        }
+        hosting = false
+        manager?.let { mgr -> channel?.let { ch -> runCatching { mgr.stopPeerDiscovery(ch, null) } } }
+        removeGroup()
         receiver?.let { r -> runCatching { context.unregisterReceiver(r) } }
         receiver = null
         channel = null
+    }
+
+    companion object {
+        const val GROUP_OWNER_IP = "192.168.49.1"
     }
 }

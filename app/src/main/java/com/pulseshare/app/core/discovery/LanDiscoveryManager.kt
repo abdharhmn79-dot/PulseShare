@@ -4,13 +4,16 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
+import com.pulseshare.app.core.net.NetworkUtils
 import com.pulseshare.app.data.model.DevicePeer
 import com.pulseshare.app.data.model.PeerTransport
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.net.Inet4Address
-import java.net.NetworkInterface
 
 /**
  * Local-network mDNS / DNS-SD service discovery using Android's built-in NsdManager.
@@ -28,13 +31,24 @@ class LanDiscoveryManager(context: Context) {
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var registeredName: String? = null
 
+    // NsdManager can resolve only one service at a time, so found services are queued.
+    private val main = Handler(Looper.getMainLooper())
+    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    private var resolving = false
+    private val peerIds = mutableMapOf<String, String>()
+
+    // Without this lock many phones silently drop incoming mDNS packets.
+    private val multicastLock =
+        (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
+            .createMulticastLock("pulseshare-mdns").apply { setReferenceCounted(false) }
+
     private val _peers = MutableStateFlow<List<DevicePeer>>(emptyList())
     val peers: StateFlow<List<DevicePeer>> = _peers.asStateFlow()
 
     fun registerReceiver(deviceName: String, port: Int) {
         unregister()
         val info = NsdServiceInfo().apply {
-            serviceName = "$SERVICE_PREFIX${deviceName.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24)}"
+            serviceName = "$SERVICE_PREFIX${deviceName.replace(Regex("[^\\p{L}\\p{N}_-]"), "_").take(24)}"
             serviceType = SERVICE_TYPE
             setPort(port)
         }
@@ -59,49 +73,25 @@ class LanDiscoveryManager(context: Context) {
     fun startDiscovery() {
         stopDiscovery()
         _peers.value = emptyList()
-        val localIps = getAllLocalIpv4Addresses()
+        runCatching { multicastLock.acquire() }
 
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) = Unit
 
             override fun onServiceFound(service: NsdServiceInfo) {
                 if (!service.serviceType.contains("_pulseshare")) return
-                if (registeredName != null && service.serviceName == registeredName) return
-
-                runCatching {
-                    @Suppress("DEPRECATION")
-                    nsdManager.resolveService(service, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
-
-                        override fun onServiceResolved(resolved: NsdServiceInfo) {
-                            val host = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                                resolved.hostAddresses.firstOrNull { it is Inet4Address }?.hostAddress
-                            } else {
-                                @Suppress("DEPRECATION")
-                                resolved.host?.hostAddress
-                            } ?: return
-
-                            if (localIps.contains(host)) return
-
-                            val cleanName = resolved.serviceName.removePrefix(SERVICE_PREFIX).replace('_', ' ')
-                            val peer = DevicePeer(
-                                id = "lan_$host:${resolved.port}",
-                                name = cleanName.ifBlank { host },
-                                host = host,
-                                port = resolved.port,
-                                transport = PeerTransport.LAN_MDNS
-                            )
-                            val updated = (_peers.value.filterNot { it.id == peer.id } + peer)
-                                .sortedBy { it.name.lowercase() }
-                            _peers.value = updated
-                        }
-                    })
+                if (service.serviceName == registeredName) return
+                main.post {
+                    resolveQueue.addLast(service)
+                    resolveNext()
                 }
             }
 
             override fun onServiceLost(service: NsdServiceInfo) {
-                val cleanName = service.serviceName.removePrefix(SERVICE_PREFIX).replace('_', ' ')
-                _peers.value = _peers.value.filterNot { it.name == cleanName }
+                main.post {
+                    val id = peerIds.remove(service.serviceName) ?: return@post
+                    _peers.value = _peers.value.filterNot { it.id == id }
+                }
             }
 
             override fun onDiscoveryStopped(serviceType: String) = Unit
@@ -114,11 +104,60 @@ class LanDiscoveryManager(context: Context) {
         }
     }
 
+    private fun resolveNext() {
+        if (resolving) return
+        val service = resolveQueue.removeFirstOrNull() ?: return
+        resolving = true
+        val done = {
+            resolving = false
+            resolveNext()
+        }
+        runCatching {
+            @Suppress("DEPRECATION")
+            nsdManager.resolveService(service, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    main.post { done() }
+                }
+
+                override fun onServiceResolved(resolved: NsdServiceInfo) {
+                    main.post {
+                        addPeer(resolved)
+                        done()
+                    }
+                }
+            })
+        }.onFailure { done() }
+    }
+
+    private fun addPeer(resolved: NsdServiceInfo) {
+        val host = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            resolved.hostAddresses.firstOrNull { it is Inet4Address }?.hostAddress
+        } else {
+            @Suppress("DEPRECATION")
+            (resolved.host as? Inet4Address)?.hostAddress
+        } ?: return
+        if (host in NetworkUtils.localAddresses()) return
+
+        val cleanName = resolved.serviceName.removePrefix(SERVICE_PREFIX).replace('_', ' ')
+        val peer = DevicePeer(
+            id = "lan_$host:${resolved.port}",
+            name = cleanName.ifBlank { host },
+            host = host,
+            port = resolved.port,
+            transport = PeerTransport.LAN_MDNS
+        )
+        peerIds[resolved.serviceName] = peer.id
+        _peers.value = (_peers.value.filterNot { it.id == peer.id } + peer)
+            .sortedBy { it.name.lowercase() }
+    }
+
     fun stopDiscovery() {
         discoveryListener?.let { listener ->
             runCatching { nsdManager.stopServiceDiscovery(listener) }
         }
         discoveryListener = null
+        resolveQueue.clear()
+        runCatching { if (multicastLock.isHeld) multicastLock.release() }
     }
 
     fun unregister() {
@@ -126,25 +165,5 @@ class LanDiscoveryManager(context: Context) {
             runCatching { nsdManager.unregisterService(listener) }
         }
         registrationListener = null
-    }
-
-    fun getPrimaryLocalIp(): String {
-        return getAllLocalIpv4Addresses().firstOrNull() ?: "127.0.0.1"
-    }
-
-    private fun getAllLocalIpv4Addresses(): Set<String> {
-        val ips = mutableSetOf<String>()
-        runCatching {
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptySet()
-            for (iface in interfaces) {
-                if (!iface.isUp || iface.isLoopback) continue
-                for (addr in iface.inetAddresses) {
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        addr.hostAddress?.let { ips.add(it) }
-                    }
-                }
-            }
-        }
-        return ips
     }
 }

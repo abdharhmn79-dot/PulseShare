@@ -35,7 +35,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         hasPermissions = PermissionHelper.hasDiscoveryPermission(this)
-        handleIncomingShareIntent(intent)
+        // Only on a real launch, or a recreated activity would add the files again.
+        if (savedInstanceState == null) handleIncomingShareIntent(intent)
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
